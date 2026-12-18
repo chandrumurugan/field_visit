@@ -1,3 +1,5 @@
+// Domain model shared by the UI, SQLite store, and sync engine.
+// VisitStore and VisitGateway keep persistence and delivery independently testable.
 enum Outcome { completed, followUp, closed }
 
 extension OutcomeLabel on Outcome {
@@ -28,6 +30,7 @@ class Visit {
   final int attempts;
   final DateTime? nextRetryAt;
 
+  // Map keys mirror the SQLite columns; dates and booleans use SQLite values.
   Map<String, Object?> toMap() => {
         'id': id,
         'shop': shop,

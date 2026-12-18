@@ -1,3 +1,5 @@
+// Persistence boundary: visits are the durable queue, while stub_receipts
+// records IDs accepted by the local mock API. The gateway never uploads photos.
 import 'dart:convert';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
@@ -11,6 +13,8 @@ class SqliteVisitStore implements VisitStore {
       p.join(await getDatabasesPath(), 'field_visits.db'),
       version: 1,
       onCreate: (db, _) async {
+        // Store visit details and sync metadata together so pending work and
+        // retry timing survive app restarts.
         await db.execute('''CREATE TABLE visits (
           id TEXT PRIMARY KEY, shop TEXT NOT NULL, outcome TEXT NOT NULL,
           note TEXT NOT NULL, created_at INTEGER NOT NULL, photo_path TEXT,
@@ -19,6 +23,7 @@ class SqliteVisitStore implements VisitStore {
         )''');
         await db
             .execute('CREATE INDEX visits_pending ON visits(synced, retry_at)');
+        // The visit ID is the receipt key, making repeated mock sends idempotent.
         await db.execute(
             'CREATE TABLE stub_receipts (id TEXT PRIMARY KEY, payload TEXT NOT NULL)');
       },
@@ -31,6 +36,8 @@ class SqliteVisitStore implements VisitStore {
       (await db.query('visits', orderBy: 'created_at DESC'))
           .map(Visit.fromMap)
           .toList();
+
+  // Inserts begin as pending; SyncEngine updates the same row on success/failure.
   @override
   Future<void> insert(Visit visit) async {
     await db.insert('visits', visit.toMap(),

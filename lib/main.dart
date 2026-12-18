@@ -1,3 +1,6 @@
+// App flow: open SQLite, start the visit coordinator, and render its state.
+// The list shows saved visits; the form validates input and saves optional
+// photos locally before asking the coordinator to queue the visit.
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';

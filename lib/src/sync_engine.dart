@@ -1,3 +1,5 @@
+// Sync flow: read the local queue, skip work that is offline or not yet due,
+// send eligible visits serially, then persist success or retry metadata.
 import 'dart:math' as math;
 import 'visit.dart';
 
@@ -15,6 +17,7 @@ class SyncEngine {
   bool get running => _running;
 
   Future<void> sync({bool force = false}) async {
+    // Prevent overlapping sends and keep all delivery decisions online-aware.
     if (_running || !online()) return;
     _running = true;
     try {

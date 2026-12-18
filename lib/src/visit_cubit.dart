@@ -1,3 +1,6 @@
+// UI coordination flow: load SQLite first, track connectivity, and refresh the
+// durable queue on network changes or foreground polling. New visits are stored
+// before any sync attempt; this class publishes queue and retry state to widgets.
 import 'dart:async';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -62,6 +65,8 @@ class VisitCubit extends Cubit<VisitState> {
 
   bool _hasNetwork(List<ConnectivityResult> results) =>
       results.any((r) => r != ConnectivityResult.none);
+
+  // Restore visits before subscribing so the first screen reflects saved data.
   Future<void> start() async {
     try {
       _records = await store.all();
@@ -110,6 +115,7 @@ class VisitCubit extends Cubit<VisitState> {
 
   Future<void> refresh({bool force = false}) async {
     if (isClosed) return;
+    // Coalesce refresh requests received during a sync; preserve manual retry intent.
     if (_working) {
       _refreshRequested = true;
       _forceRequested = _forceRequested || force;
