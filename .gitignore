@@ -1,0 +1,23 @@
+.dart_tool/
+.flutter-plugins*
+.packages
+build/
+.idea/
+.vscode/
+android/local.properties
+android/.gradle/
+android/key.properties
+ios/Pods/
+ios/.symlinks/
+ios/Flutter/ephemeral/
+ios/Flutter/Generated.xcconfig
+ios/Flutter/flutter_export_environment.sh
+*.jks
+*.keystore
+.DS_Store
+
+# Local IDE files, QA transcripts and generated output.
+*.iml
+coverage/
+artifacts/*
+!artifacts/Field_Visit_Demo.mp4

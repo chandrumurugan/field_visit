@@ -1,0 +1,149 @@
+import 'dart:async';
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:uuid/uuid.dart';
+import 'database.dart';
+import 'sync_engine.dart';
+import 'visit.dart';
+
+class VisitState {
+  const VisitState(
+      {this.visits = const [],
+      this.loading = true,
+      this.online = true,
+      this.demoOffline = false,
+      this.syncing = false,
+      this.failNext = false,
+      this.error});
+  final List<Visit> visits;
+  final bool loading, online, demoOffline, syncing, failNext;
+  final String? error;
+  List<Visit> get today {
+    final now = DateTime.now();
+    return visits
+        .where((v) =>
+            v.createdAt.year == now.year &&
+            v.createdAt.month == now.month &&
+            v.createdAt.day == now.day)
+        .toList();
+  }
+
+  int get pending => visits.where((v) => !v.synced).length;
+}
+
+class VisitCubit extends Cubit<VisitState> {
+  VisitCubit(this.store) : super(const VisitState()) {
+    gateway =
+        LocalStubGateway(store.db, canSend: () => _connected && !_demoOffline);
+    engine =
+        SyncEngine(store, gateway, online: () => _connected && !_demoOffline);
+  }
+  final SqliteVisitStore store;
+  late final LocalStubGateway gateway;
+  late final SyncEngine engine;
+  bool _connected = false, _demoOffline = false, _working = false;
+  bool _refreshRequested = false, _forceRequested = false;
+  List<Visit> _records = const [];
+  StreamSubscription<List<ConnectivityResult>>? _subscription;
+  Timer? _timer;
+
+  void _publish({bool loading = false, String? error}) {
+    if (!isClosed) {
+      emit(VisitState(
+          visits: List.unmodifiable(_records),
+          loading: loading,
+          online: _connected && !_demoOffline,
+          demoOffline: _demoOffline,
+          syncing: _working,
+          failNext: gateway.failNext,
+          error: error));
+    }
+  }
+
+  bool _hasNetwork(List<ConnectivityResult> results) =>
+      results.any((r) => r != ConnectivityResult.none);
+  Future<void> start() async {
+    try {
+      _records = await store.all();
+      _connected = _hasNetwork(await Connectivity().checkConnectivity());
+      if (isClosed) return;
+      _subscription = Connectivity().onConnectivityChanged.listen((results) {
+        _connected = _hasNetwork(results);
+        _publish();
+        unawaited(refresh());
+      });
+      _timer = Timer.periodic(
+          const Duration(seconds: 3), (_) => unawaited(refresh()));
+      _publish();
+      await refresh();
+    } catch (_) {
+      _publish(
+          error: 'Could not initialize local storage or network monitoring.');
+    }
+  }
+
+  Future<void> add(
+      String shop, Outcome outcome, String note, String? photo) async {
+    final visit = Visit(
+        id: const Uuid().v4(),
+        shop: shop.trim(),
+        outcome: outcome,
+        note: note.trim(),
+        createdAt: DateTime.now(),
+        photoPath: photo);
+    await store.insert(visit);
+    _records = [visit, ..._records.where((v) => v.id != visit.id)];
+    _publish(); // Local save is complete before any network attempt.
+    unawaited(refresh());
+  }
+
+  void toggleOffline(bool value) {
+    _demoOffline = value;
+    _publish();
+    if (!value) unawaited(refresh(force: true));
+  }
+
+  void toggleFailure(bool value) {
+    gateway.failNext = value;
+    _publish();
+  }
+
+  Future<void> refresh({bool force = false}) async {
+    if (isClosed) return;
+    if (_working) {
+      _refreshRequested = true;
+      _forceRequested = _forceRequested || force;
+      return;
+    }
+    _working = true;
+    try {
+      do {
+        final runForce = force || _forceRequested;
+        force = false;
+        _refreshRequested = false;
+        _forceRequested = false;
+        _records = await store.all();
+        if (isClosed) return;
+        if (_records.any((v) => !v.synced) && _connected && !_demoOffline) {
+          _publish();
+          await engine.sync(force: runForce);
+        }
+        _records = await store.all();
+      } while (_refreshRequested && !isClosed);
+      _working = false;
+      _publish();
+    } catch (_) {
+      _working = false;
+      _publish(error: 'Could not refresh visits. Your saved data is retained.');
+    } finally {
+      _working = false;
+    }
+  }
+
+  @override
+  Future<void> close() async {
+    _timer?.cancel();
+    await _subscription?.cancel();
+    return super.close();
+  }
+}
