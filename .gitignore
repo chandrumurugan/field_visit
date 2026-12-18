@@ -21,3 +21,4 @@ ios/Flutter/flutter_export_environment.sh
 coverage/
 artifacts/*
 !artifacts/Field_Visit_Demo.mp4
+!artifacts/Field_Visit_Screen_Recording.mov
