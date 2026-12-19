@@ -22,3 +22,4 @@ coverage/
 artifacts/*
 !artifacts/Field_Visit_Demo.mp4
 !artifacts/Field_Visit_Screen_Recording.mov
+!artifacts/Field_Visit_Updated_Demo.mov

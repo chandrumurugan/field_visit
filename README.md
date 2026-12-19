@@ -4,15 +4,15 @@ An offline-first Flutter app for field agents to log shop visits and see today�
 
 ## Screen recording
 
-[Watch the Field Visit screen recording](artifacts/Field_Visit_Screen_Recording.mov)
+[Watch the updated Field Visit demo](artifacts/Field_Visit_Updated_Demo.mov)
 
 ## Features
 
-- Log a shop name, outcome, and optional note.
-- Attach an optional photo from the camera or photo library.
-- View today’s visits and see **Pending sync**, **Retry pending**, or **Synced** on each visit.
-- Keep saved visits and retry information across ordinary app restarts.
-- Simulate offline mode or a transient sync failure from the app menu.
+- See today’s visit, synced, and waiting totals. Filter visits using **All**, **Waiting**, and **Synced**.
+- Open a visit to see its full note, photo, sync status, last attempt, and retry timing.
+- Log a shop name, choose an outcome, and optionally add a note or take a photo. Replace or remove a photo before saving.
+- Keep the save action visible while scrolling. The form confirms local saves and asks before discarding unsaved changes.
+- Use **Sync now** when connected, or let the app retry automatically. The demo menu can simulate an outage or fail the next foreground sync.
 
 ## Run on Android
 
@@ -28,7 +28,9 @@ Run `flutter devices` and pass `-d <device-id>` if more than one device is conne
 
 The app writes each visit to SQLite with a stable UUID. Unsynced rows serve as the retry queue. When connectivity changes or the foreground poll runs, the sync engine checks for eligible visits. A temporary failure saves the next retry time with exponential backoff. The local mock endpoint stores one receipt per UUID, so retrying a visit does not create a duplicate receipt.
 
-Photos are copied into private app storage. The mock endpoint uses the same device database, and photos stay on the device. Automatic retries run while the app is active.
+Photos are copied into private app storage and remain on the device. The mock endpoint stores receipts in that same database.
+
+On Android, the app also schedules a network-constrained WorkManager job after a local save. The worker reads the same SQLite queue and commits the mock receipt and visit status in one transaction. Android decides when to run the job. To demo background sync, disconnect the device, save a visit, press Home, and restore connectivity. Give the job time to run before reopening the app. Use Home for this scenario, since Android can suspend scheduled work after a force-stop. Simulated offline mode persists until turned off and pauses both sync paths. iOS uses foreground sync.
 
 ## Tests
 
@@ -37,8 +39,8 @@ flutter analyze
 flutter test
 ```
 
-Static analysis reported zero issues. The VS Code test runner reported eight passing tests covering sync, retry behavior, and visit form validation and save-error handling.
+Tests cover offline retention, retry timing, duplicate prevention, form validation and save errors, draft discard, and the Waiting filter and visit details.
 
 ## What I would do next
 
-I would add Android background sync using a network-constrained WorkManager job so pending visits can retry after connectivity returns even when the app is closed. The job would read pending visits from SQLite and reuse each visit’s UUID to prevent duplicate receipts.
+I would replace the local stub with an authenticated backend that accepts the visit UUID as its idempotency key. That would let us verify retries against real network failures and sync visits across devices.

@@ -37,7 +37,8 @@ class FieldVisitApp extends StatelessWidget {
         title: 'Field Visit',
         theme: ThemeData(
           colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xff146B60)),
-          scaffoldBackgroundColor: const Color(0xffF5F7F5),
+          scaffoldBackgroundColor: const Color(0xffF4F7F5),
+          appBarTheme: const AppBarTheme(centerTitle: false),
           useMaterial3: true,
           inputDecorationTheme:
               const InputDecorationTheme(border: OutlineInputBorder()),
@@ -46,23 +47,51 @@ class FieldVisitApp extends StatelessWidget {
       );
 }
 
-class VisitsPage extends StatelessWidget {
+enum _VisitFilter { all, waiting, synced }
+
+class VisitsPage extends StatefulWidget {
   const VisitsPage({super.key});
+
+  @override
+  State<VisitsPage> createState() => _VisitsPageState();
+}
+
+class _VisitsPageState extends State<VisitsPage> {
+  _VisitFilter _filter = _VisitFilter.all;
+  late final AppLifecycleListener _lifecycle;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(
+      onResume: () => unawaited(context.read<VisitCubit>().resume()),
+    );
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) => BlocBuilder<VisitCubit, VisitState>(
         builder: (context, state) {
           final cubit = context.read<VisitCubit>();
           final today = state.today;
+          final syncedToday = today.where((visit) => visit.synced).length;
+          final shown = today.where((visit) => switch (_filter) {
+                _VisitFilter.all => true,
+                _VisitFilter.waiting => !visit.synced,
+                _VisitFilter.synced => visit.synced,
+              });
+          final earlier = state.visits.where(
+            (visit) => !visit.synced && !today.contains(visit),
+          );
           final date =
               MaterialLocalizations.of(context).formatFullDate(DateTime.now());
           return Scaffold(
             appBar: AppBar(title: const Text('Field Visit'), actions: [
-              IconButton(
-                  tooltip: 'Sync pending visits',
-                  onPressed: state.online && !state.syncing
-                      ? () => cubit.refresh(force: true)
-                      : null,
-                  icon: const Icon(Icons.sync)),
               PopupMenuButton<String>(
                   tooltip: 'Demo controls',
                   onSelected: (value) {
@@ -126,7 +155,7 @@ class VisitsPage extends StatelessWidget {
                                             ? (state.syncing
                                                 ? 'Syncing visits…'
                                                 : 'Connected')
-                                            : 'Offline · saved on device',
+                                            : 'Offline — visits are saved on this device',
                                         style: const TextStyle(
                                             color: Colors.white,
                                             fontWeight: FontWeight.w600))),
@@ -138,15 +167,47 @@ class VisitsPage extends StatelessWidget {
                                         value: today.length, label: 'Today')),
                                 Expanded(
                                     child: _Metric(
-                                        value:
-                                            today.where((v) => v.synced).length,
-                                        label: 'Synced today')),
+                                        value: syncedToday, label: 'Synced')),
                                 Expanded(
                                     child: _Metric(
-                                        value: state.pending,
-                                        label: 'Pending total')),
+                                        value: today.length - syncedToday,
+                                        label: 'Waiting')),
                               ]),
                             ])),
+                    const SizedBox(height: 12),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: FilledButton.tonalIcon(
+                        onPressed:
+                            state.online && !state.syncing && state.pending > 0
+                                ? () => cubit.refresh(force: true)
+                                : null,
+                        icon: state.syncing
+                            ? const SizedBox.square(
+                                dimension: 16,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.sync),
+                        label: Text(state.syncing ? 'Syncing…' : 'Sync now'),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        for (final (filter, label) in const [
+                          (_VisitFilter.all, 'All'),
+                          (_VisitFilter.waiting, 'Waiting'),
+                          (_VisitFilter.synced, 'Synced'),
+                        ])
+                          ChoiceChip(
+                            label: Text(label),
+                            selected: _filter == filter,
+                            onSelected: (_) => setState(() => _filter = filter),
+                          ),
+                      ],
+                    ),
                     if (state.demoOffline || state.failNext)
                       Padding(
                           padding: const EdgeInsets.only(top: 10),
@@ -162,7 +223,7 @@ class VisitsPage extends StatelessWidget {
                     const SizedBox(height: 24),
                     if (state.loading)
                       const Center(child: CircularProgressIndicator())
-                    else if (today.isEmpty)
+                    else if (shown.isEmpty)
                       Padding(
                           padding: const EdgeInsets.symmetric(vertical: 40),
                           child: Column(children: [
@@ -170,22 +231,25 @@ class VisitsPage extends StatelessWidget {
                                 size: 54,
                                 color: Theme.of(context).colorScheme.primary),
                             const SizedBox(height: 16),
-                            Text('No visits yet',
+                            Text(
+                                today.isEmpty
+                                    ? 'No visits yet'
+                                    : 'No matching visits',
                                 style: Theme.of(context).textTheme.titleLarge),
                             const SizedBox(height: 6),
-                            const Text(
-                                'Log your first shop visit, even without signal.',
+                            Text(
+                                today.isEmpty
+                                    ? 'Log your first shop visit, even without signal.'
+                                    : 'Choose another filter to see more visits.',
                                 textAlign: TextAlign.center),
                           ]))
                     else
-                      ...today.map((visit) => _VisitCard(visit: visit)),
-                    if (state.visits
-                        .any((v) => !v.synced && !today.contains(v))) ...[
+                      ...shown.map((visit) => _VisitCard(visit: visit)),
+                    if (_filter != _VisitFilter.synced &&
+                        earlier.isNotEmpty) ...[
                       const SizedBox(height: 16),
-                      const Text('Pending from earlier days'),
-                      ...state.visits
-                          .where((v) => !v.synced && !today.contains(v))
-                          .map((v) => _VisitCard(visit: v)),
+                      const Text('Waiting from earlier days'),
+                      ...earlier.map((visit) => _VisitCard(visit: visit)),
                     ],
                   ]),
             )),
@@ -216,66 +280,156 @@ class _VisitCard extends StatelessWidget {
   final Visit visit;
   @override
   Widget build(BuildContext context) {
-    final label = visit.synced
-        ? 'Synced'
-        : visit.attempts > 0
-            ? 'Retry pending'
-            : 'Pending sync';
-    final color =
-        visit.synced ? const Color(0xff176940) : const Color(0xff805A14);
     return Card(
       elevation: 0,
       margin: const EdgeInsets.only(bottom: 12),
       color: Colors.white,
-      child: Padding(
-          padding: const EdgeInsets.all(16),
-          child:
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              if (visit.photoPath != null) ...[
-                ClipRRect(
-                    borderRadius: BorderRadius.circular(10),
-                    child: Image.file(File(visit.photoPath!),
-                        width: 50,
-                        height: 50,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) => const SizedBox(
-                            width: 50,
-                            height: 50,
-                            child: Icon(Icons.broken_image_outlined)))),
-                const SizedBox(width: 12),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () {
+          final cubit = context.read<VisitCubit>();
+          Navigator.of(context).push(MaterialPageRoute<void>(
+            builder: (_) => BlocProvider.value(
+              value: cubit,
+              child: _VisitDetails(id: visit.id),
+            ),
+          ));
+        },
+        child: Padding(
+            padding: const EdgeInsets.all(16),
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                if (visit.photoPath != null) ...[
+                  ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: Image.file(File(visit.photoPath!),
+                          width: 50,
+                          height: 50,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => const SizedBox(
+                              width: 50,
+                              height: 50,
+                              child: Icon(Icons.broken_image_outlined)))),
+                  const SizedBox(width: 12),
+                ],
+                Expanded(
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                      Text(visit.shop,
+                          style: Theme.of(context)
+                              .textTheme
+                              .titleMedium
+                              ?.copyWith(fontWeight: FontWeight.bold)),
+                      Text(visit.outcome.label),
+                    ])),
+                Text(MaterialLocalizations.of(context)
+                    .formatTimeOfDay(TimeOfDay.fromDateTime(visit.createdAt))),
+              ]),
+              if (visit.note.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(visit.note, maxLines: 2, overflow: TextOverflow.ellipsis)
               ],
-              Expanded(
-                  child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                    Text(visit.shop,
-                        style: Theme.of(context)
-                            .textTheme
-                            .titleMedium
-                            ?.copyWith(fontWeight: FontWeight.bold)),
-                    Text(visit.outcome.label),
-                  ])),
-              Text(MaterialLocalizations.of(context)
-                  .formatTimeOfDay(TimeOfDay.fromDateTime(visit.createdAt))),
-            ]),
-            if (visit.note.isNotEmpty) ...[
-              const SizedBox(height: 10),
-              Text(visit.note)
-            ],
-            const SizedBox(height: 12),
-            Row(children: [
-              Icon(visit.synced ? Icons.check_circle_outline : Icons.schedule,
-                  color: color, size: 16),
-              const SizedBox(width: 5),
-              Expanded(
-                  child: Text(label,
-                      style:
-                          TextStyle(color: color, fontWeight: FontWeight.w600)))
-            ]),
-          ])),
+              const SizedBox(height: 12),
+              _SyncBadge(visit: visit),
+              if (!visit.synced && visit.attempts > 0) ...[
+                const SizedBox(height: 6),
+                const Text('The last sync failed. The app will retry.'),
+              ],
+            ])),
+      ),
     );
   }
+}
+
+class _SyncBadge extends StatelessWidget {
+  const _SyncBadge({required this.visit});
+
+  final Visit visit;
+
+  @override
+  Widget build(BuildContext context) {
+    final color =
+        visit.synced ? const Color(0xff176940) : const Color(0xff805A14);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        child: Text(visit.syncLabel,
+            style: TextStyle(color: color, fontWeight: FontWeight.w600)),
+      ),
+    );
+  }
+}
+
+class _VisitDetails extends StatelessWidget {
+  const _VisitDetails({required this.id});
+
+  final String id;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: const Text('Visit details')),
+        body: SafeArea(
+          child: BlocBuilder<VisitCubit, VisitState>(
+            builder: (context, state) {
+              final matches = state.visits.where((visit) => visit.id == id);
+              if (matches.isEmpty) {
+                return const Center(child: Text('Visit unavailable.'));
+              }
+              final visit = matches.first;
+              final local = MaterialLocalizations.of(context);
+              String dateAndTime(DateTime date) =>
+                  '${local.formatShortDate(date)} · ${local.formatTimeOfDay(TimeOfDay.fromDateTime(date))}';
+              return ListView(
+                padding: const EdgeInsets.all(20),
+                children: [
+                  Text(visit.shop,
+                      style: Theme.of(context).textTheme.headlineMedium),
+                  const SizedBox(height: 8),
+                  Text(
+                      '${visit.outcome.label} · ${dateAndTime(visit.createdAt)}'),
+                  const SizedBox(height: 12),
+                  Align(
+                      alignment: Alignment.centerLeft,
+                      child: _SyncBadge(visit: visit)),
+                  const SizedBox(height: 20),
+                  Text('Note', style: Theme.of(context).textTheme.titleMedium),
+                  Text(visit.note.isEmpty ? 'No note added' : visit.note),
+                  if (visit.photoPath case final path?) ...[
+                    const SizedBox(height: 20),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(16),
+                      child: Image.file(File(path),
+                          height: 240,
+                          fit: BoxFit.contain,
+                          errorBuilder: (_, __, ___) =>
+                              const Text('Photo unavailable.')),
+                    ),
+                  ],
+                  const SizedBox(height: 24),
+                  Text('Sync history',
+                      style: Theme.of(context).textTheme.titleMedium),
+                  Text(visit.lastAttemptAt == null
+                      ? 'Last attempt time unavailable'
+                      : 'Last attempt · ${dateAndTime(visit.lastAttemptAt!)}'),
+                  Text('Failed attempts · ${visit.attempts}'),
+                  if (visit.nextRetryAt case final retry?)
+                    Text('Eligible to retry from ${dateAndTime(retry)}'),
+                  if (!visit.synced)
+                    Text(state.online
+                        ? 'This visit is queued for synchronization.'
+                        : 'Waiting for a network connection.'),
+                ],
+              );
+            },
+          ),
+        ),
+      );
 }
 
 class LogVisitPage extends StatefulWidget {
@@ -290,11 +444,62 @@ class _LogVisitPageState extends State<LogVisitPage> {
   final _note = TextEditingController();
   Outcome? _outcome;
   XFile? _photo;
-  bool _saving = false, _picking = false;
+  bool _saving = false, _picking = false, _confirmingDiscard = false;
+
+  bool get _hasDraft =>
+      _shop.text.isNotEmpty ||
+      _note.text.isNotEmpty ||
+      _outcome != null ||
+      _photo != null;
+
+  void _onDraftChanged() => setState(() {});
+
+  Future<void> _confirmDiscard() async {
+    if (_saving || _picking || _confirmingDiscard || !_hasDraft) return;
+    _confirmingDiscard = true;
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Discard this visit?'),
+        content: const Text('Your unsaved changes will be lost.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Keep editing')),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Discard')),
+        ],
+      ),
+    );
+    _confirmingDiscard = false;
+    if (mounted && discard == true) Navigator.of(context).pop();
+  }
+
+  Future<void> _replacePhoto() async {
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Wrap(children: [
+          ListTile(
+              leading: const Icon(Icons.camera_alt_outlined),
+              title: const Text('Camera'),
+              onTap: () => Navigator.pop(context, ImageSource.camera)),
+          ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Gallery'),
+              onTap: () => Navigator.pop(context, ImageSource.gallery)),
+        ]),
+      ),
+    );
+    if (mounted && source != null) await _pick(source);
+  }
 
   @override
   void initState() {
     super.initState();
+    _shop.addListener(_onDraftChanged);
+    _note.addListener(_onDraftChanged);
     unawaited(_recoverImage());
   }
 
@@ -376,103 +581,166 @@ class _LogVisitPageState extends State<LogVisitPage> {
 
   @override
   Widget build(BuildContext context) => PopScope(
-        canPop: !_saving,
+        canPop: !_saving && !_picking && !_hasDraft,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) unawaited(_confirmDiscard());
+        },
         child: Scaffold(
           appBar: AppBar(
               title: const Text('Log a visit'),
               leading: _saving ? const SizedBox.shrink() : null),
           body: SafeArea(
-              child: Form(
-                  key: _form,
-                  child: ListView(padding: const EdgeInsets.all(20), children: [
-                    Text('Visit details',
-                        style: Theme.of(context)
-                            .textTheme
-                            .headlineSmall
-                            ?.copyWith(fontWeight: FontWeight.bold)),
-                    const SizedBox(height: 8),
-                    const Text(
-                        'Saved on your phone first, synced when connected.'),
-                    const SizedBox(height: 24),
-                    TextFormField(
-                        controller: _shop,
-                        enabled: !_saving,
-                        maxLength: 120,
-                        textCapitalization: TextCapitalization.words,
-                        decoration: const InputDecoration(
-                            labelText: 'Shop name',
-                            hintText: 'e.g. Lakshmi Stores'),
-                        validator: (v) => v == null || v.trim().isEmpty
-                            ? 'Enter the shop name'
-                            : null),
-                    const SizedBox(height: 12),
-                    DropdownButtonFormField<Outcome>(
-                        value: _outcome,
-                        decoration: const InputDecoration(labelText: 'Outcome'),
-                        items: Outcome.values
-                            .map((o) => DropdownMenuItem(
-                                value: o, child: Text(o.label)))
-                            .toList(),
-                        onChanged: _saving
-                            ? null
-                            : (o) => setState(() => _outcome = o),
-                        validator: (v) =>
-                            v == null ? 'Select an outcome' : null),
-                    const SizedBox(height: 20),
-                    TextFormField(
-                        controller: _note,
-                        enabled: !_saving,
-                        minLines: 3,
-                        maxLines: 5,
-                        maxLength: 1000,
-                        decoration: const InputDecoration(
-                            labelText: 'Note',
-                            hintText: 'What happened during the visit?'),
-                        textCapitalization: TextCapitalization.sentences),
-                    const SizedBox(height: 12),
-                    Text('Shop photo (optional)',
-                        style: Theme.of(context).textTheme.titleMedium),
-                    const SizedBox(height: 8),
-                    if (_photo != null) ...[
-                      ClipRRect(
-                          borderRadius: BorderRadius.circular(12),
-                          child: Image.file(File(_photo!.path),
-                              height: 180,
-                              fit: BoxFit.cover,
-                              errorBuilder: (_, __, ___) =>
-                                  const Text('Photo preview unavailable.'))),
-                      TextButton(
-                          onPressed: _saving || _picking
-                              ? null
-                              : () => setState(() => _photo = null),
-                          child: const Text('Remove photo')),
-                    ],
-                    Wrap(spacing: 10, runSpacing: 8, children: [
-                      OutlinedButton.icon(
-                          onPressed: _saving || _picking
-                              ? null
-                              : () => _pick(ImageSource.camera),
-                          icon: const Icon(Icons.camera_alt_outlined),
-                          label: const Text('Camera')),
-                      OutlinedButton.icon(
-                          onPressed: _saving || _picking
-                              ? null
-                              : () => _pick(ImageSource.gallery),
-                          icon: const Icon(Icons.photo_library_outlined),
-                          label: const Text('Gallery')),
-                    ]),
-                    const SizedBox(height: 24),
-                    FilledButton.icon(
-                        onPressed: _saving || _picking ? null : _save,
-                        icon: _saving
-                            ? const SizedBox(
-                                width: 18,
-                                height: 18,
-                                child:
-                                    CircularProgressIndicator(strokeWidth: 2))
-                            : const Icon(Icons.check),
-                        label: Text(_saving ? 'Saving…' : 'Save visit')),
-                  ]))),
+            bottom: false,
+            child: Column(
+              children: [
+                Expanded(
+                    child: Form(
+                        key: _form,
+                        child: ListView(
+                            padding: const EdgeInsets.all(20),
+                            children: [
+                              Text('Visit details',
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .headlineSmall
+                                      ?.copyWith(fontWeight: FontWeight.bold)),
+                              const SizedBox(height: 8),
+                              const Text(
+                                  'Saved on your phone first, synced when connected.'),
+                              const SizedBox(height: 24),
+                              TextFormField(
+                                  controller: _shop,
+                                  enabled: !_saving,
+                                  maxLength: 120,
+                                  textCapitalization: TextCapitalization.words,
+                                  decoration: const InputDecoration(
+                                      labelText: 'Shop name',
+                                      hintText: 'e.g. Lakshmi Stores'),
+                                  validator: (v) =>
+                                      v == null || v.trim().isEmpty
+                                          ? 'Enter the shop name'
+                                          : null),
+                              const SizedBox(height: 12),
+                              FormField<Outcome>(
+                                validator: (value) =>
+                                    value == null ? 'Select an outcome' : null,
+                                builder: (field) => Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text('Outcome',
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .titleMedium),
+                                    const SizedBox(height: 8),
+                                    Wrap(
+                                      spacing: 8,
+                                      runSpacing: 4,
+                                      children: [
+                                        for (final outcome in Outcome.values)
+                                          ChoiceChip(
+                                            label: Text(outcome.label),
+                                            selected: field.value == outcome,
+                                            onSelected: _saving
+                                                ? null
+                                                : (_) {
+                                                    field.didChange(outcome);
+                                                    setState(() =>
+                                                        _outcome = outcome);
+                                                  },
+                                          ),
+                                      ],
+                                    ),
+                                    if (field.errorText case final error?)
+                                      Text(error,
+                                          style: TextStyle(
+                                              color: Theme.of(context)
+                                                  .colorScheme
+                                                  .error)),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 20),
+                              TextFormField(
+                                  controller: _note,
+                                  enabled: !_saving,
+                                  minLines: 3,
+                                  maxLines: 5,
+                                  maxLength: 1000,
+                                  decoration: const InputDecoration(
+                                      labelText: 'Note',
+                                      hintText:
+                                          'What happened during the visit?'),
+                                  textCapitalization:
+                                      TextCapitalization.sentences),
+                              const SizedBox(height: 12),
+                              Text('Shop photo (optional)',
+                                  style:
+                                      Theme.of(context).textTheme.titleMedium),
+                              const SizedBox(height: 8),
+                              if (_photo != null) ...[
+                                ClipRRect(
+                                    borderRadius: BorderRadius.circular(12),
+                                    child: Image.file(File(_photo!.path),
+                                        height: 96,
+                                        width: 96,
+                                        fit: BoxFit.cover,
+                                        errorBuilder: (_, __, ___) =>
+                                            const Text(
+                                                'Photo preview unavailable.'))),
+                                Wrap(
+                                  spacing: 8,
+                                  children: [
+                                    TextButton(
+                                      onPressed: _saving || _picking
+                                          ? null
+                                          : _replacePhoto,
+                                      child: const Text('Replace'),
+                                    ),
+                                    TextButton(
+                                      onPressed: _saving || _picking
+                                          ? null
+                                          : () => setState(() => _photo = null),
+                                      child: const Text('Remove'),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                              if (_photo == null)
+                                Wrap(spacing: 10, runSpacing: 8, children: [
+                                  OutlinedButton.icon(
+                                      onPressed: _saving || _picking
+                                          ? null
+                                          : () => _pick(ImageSource.camera),
+                                      icon:
+                                          const Icon(Icons.camera_alt_outlined),
+                                      label: const Text('Camera')),
+                                  OutlinedButton.icon(
+                                      onPressed: _saving || _picking
+                                          ? null
+                                          : () => _pick(ImageSource.gallery),
+                                      icon: const Icon(
+                                          Icons.photo_library_outlined),
+                                      label: const Text('Gallery')),
+                                ]),
+                            ]))),
+                SafeArea(
+                  minimum: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+                  child: SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                          onPressed: _saving || _picking ? null : _save,
+                          icon: _saving
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child:
+                                      CircularProgressIndicator(strokeWidth: 2))
+                              : const Icon(Icons.check),
+                          label: Text(_saving ? 'Saving…' : 'Save visit'))),
+                ),
+              ],
+            ),
+          ),
         ),
       );
 }

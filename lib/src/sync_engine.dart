@@ -26,17 +26,18 @@ class SyncEngine {
         if (!online()) break;
         if (visit.synced) continue;
         if (!force && (visit.nextRetryAt?.isAfter(clock()) ?? false)) continue;
+        final attemptedAt = clock();
         try {
           await gateway.send(visit).timeout(const Duration(seconds: 10));
         } catch (_) {
           final attempts = visit.attempts + 1;
           final seconds =
               math.min(60, 2 * math.pow(2, math.min(attempts - 1, 5))).toInt();
-          await store.markFailed(
-              visit.id, attempts, clock().add(Duration(seconds: seconds)));
+          await store.markFailed(visit.id, attempts, attemptedAt,
+              clock().add(Duration(seconds: seconds)));
           continue;
         }
-        await store.markSynced(visit.id);
+        await store.markSynced(visit.id, attemptedAt);
       }
     } finally {
       _running = false;

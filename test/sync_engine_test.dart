@@ -15,16 +15,22 @@ class MemoryStore implements VisitStore {
   }
 
   @override
-  Future<void> markSynced(String id) async {
-    records[id] =
-        Visit.fromMap({...records[id]!.toMap(), 'synced': 1, 'retry_at': null});
+  Future<void> markSynced(String id, DateTime attemptedAt) async {
+    records[id] = Visit.fromMap({
+      ...records[id]!.toMap(),
+      'synced': 1,
+      'retry_at': null,
+      'last_attempt_at': attemptedAt.millisecondsSinceEpoch
+    });
   }
 
   @override
-  Future<void> markFailed(String id, int attempts, DateTime nextRetry) async {
+  Future<void> markFailed(
+      String id, int attempts, DateTime attemptedAt, DateTime nextRetry) async {
     records[id] = Visit.fromMap({
       ...records[id]!.toMap(),
       'attempts': attempts,
+      'last_attempt_at': attemptedAt.millisecondsSinceEpoch,
       'retry_at': nextRetry.millisecondsSinceEpoch
     });
   }
@@ -80,6 +86,7 @@ void main() {
     gateway.fail = true;
     await engine.sync();
     expect(store.records['a']!.attempts, 1);
+    expect(store.records['a']!.lastAttemptAt, now);
     expect(
         store.records['a']!.nextRetryAt, now.add(const Duration(seconds: 2)));
     expect(store.records['a']!.synced, false);
@@ -140,6 +147,7 @@ void main() {
         createdAt: now,
         photoPath: '/local/photo.jpg',
         attempts: 2,
+        lastAttemptAt: now,
         nextRetryAt: now.add(const Duration(seconds: 4)));
     expect(Visit.fromMap(initial.toMap()).toMap(), initial.toMap());
   });

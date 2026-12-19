@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:uuid/uuid.dart';
+import 'background_sync.dart';
 import 'database.dart';
 import 'sync_engine.dart';
 import 'visit.dart';
@@ -45,6 +46,7 @@ class VisitCubit extends Cubit<VisitState> {
   late final LocalStubGateway gateway;
   late final SyncEngine engine;
   bool _connected = false, _demoOffline = false, _working = false;
+  bool _syncing = false;
   bool _refreshRequested = false, _forceRequested = false;
   List<Visit> _records = const [];
   StreamSubscription<List<ConnectivityResult>>? _subscription;
@@ -57,7 +59,7 @@ class VisitCubit extends Cubit<VisitState> {
           loading: loading,
           online: _connected && !_demoOffline,
           demoOffline: _demoOffline,
-          syncing: _working,
+          syncing: _syncing,
           failNext: gateway.failNext,
           error: error));
     }
@@ -70,6 +72,7 @@ class VisitCubit extends Cubit<VisitState> {
   Future<void> start() async {
     try {
       _records = await store.all();
+      _demoOffline = await store.isDemoOffline();
       _connected = _hasNetwork(await Connectivity().checkConnectivity());
       if (isClosed) return;
       _subscription = Connectivity().onConnectivityChanged.listen((results) {
@@ -80,6 +83,7 @@ class VisitCubit extends Cubit<VisitState> {
       _timer = Timer.periodic(
           const Duration(seconds: 3), (_) => unawaited(refresh()));
       _publish();
+      unawaited(BackgroundSync.schedule());
       await refresh();
     } catch (_) {
       _publish(
@@ -99,13 +103,37 @@ class VisitCubit extends Cubit<VisitState> {
     await store.insert(visit);
     _records = [visit, ..._records.where((v) => v.id != visit.id)];
     _publish(); // Local save is complete before any network attempt.
+    unawaited(BackgroundSync.schedule());
     unawaited(refresh());
   }
 
-  void toggleOffline(bool value) {
-    _demoOffline = value;
-    _publish();
-    if (!value) unawaited(refresh(force: true));
+  bool _changingOffline = false;
+
+  Future<void> toggleOffline(bool value) async {
+    if (_changingOffline) return;
+    _changingOffline = true;
+    try {
+      await store.setDemoOffline(value);
+      _demoOffline = value;
+      _publish();
+      if (!value) {
+        unawaited(BackgroundSync.schedule());
+        unawaited(refresh(force: true));
+      }
+    } catch (_) {
+      _publish(error: 'Could not change the offline simulation.');
+    } finally {
+      _changingOffline = false;
+    }
+  }
+
+  Future<void> resume() async {
+    try {
+      _connected = _hasNetwork(await Connectivity().checkConnectivity());
+      await refresh();
+    } catch (_) {
+      _publish(error: 'Could not check the network connection.');
+    }
   }
 
   void toggleFailure(bool value) {
@@ -130,19 +158,28 @@ class VisitCubit extends Cubit<VisitState> {
         _forceRequested = false;
         _records = await store.all();
         if (isClosed) return;
-        if (_records.any((v) => !v.synced) && _connected && !_demoOffline) {
+        final now = DateTime.now();
+        if (_connected &&
+            !_demoOffline &&
+            _records.any((visit) =>
+                !visit.synced &&
+                (runForce || !(visit.nextRetryAt?.isAfter(now) ?? false)))) {
+          _syncing = true;
           _publish();
           await engine.sync(force: runForce);
         }
         _records = await store.all();
       } while (_refreshRequested && !isClosed);
       _working = false;
+      _syncing = false;
       _publish();
     } catch (_) {
       _working = false;
+      _syncing = false;
       _publish(error: 'Could not refresh visits. Your saved data is retained.');
     } finally {
       _working = false;
+      _syncing = false;
     }
   }
 

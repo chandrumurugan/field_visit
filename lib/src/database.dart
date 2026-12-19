@@ -11,7 +11,14 @@ class SqliteVisitStore implements VisitStore {
   static Future<SqliteVisitStore> open() async {
     final db = await openDatabase(
       p.join(await getDatabasesPath(), 'field_visits.db'),
-      version: 1,
+      version: 2,
+      onUpgrade: (db, oldVersion, _) async {
+        if (oldVersion < 2) {
+          await db
+              .execute('ALTER TABLE visits ADD COLUMN last_attempt_at INTEGER');
+          await _createSettings(db);
+        }
+      },
       onCreate: (db, _) async {
         // Store visit details and sync metadata together so pending work and
         // retry timing survive app restarts.
@@ -19,16 +26,30 @@ class SqliteVisitStore implements VisitStore {
           id TEXT PRIMARY KEY, shop TEXT NOT NULL, outcome TEXT NOT NULL,
           note TEXT NOT NULL, created_at INTEGER NOT NULL, photo_path TEXT,
           synced INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
-          retry_at INTEGER
+          retry_at INTEGER, last_attempt_at INTEGER
         )''');
         await db
             .execute('CREATE INDEX visits_pending ON visits(synced, retry_at)');
         // The visit ID is the receipt key, making repeated mock sends idempotent.
         await db.execute(
             'CREATE TABLE stub_receipts (id TEXT PRIMARY KEY, payload TEXT NOT NULL)');
+        await _createSettings(db);
       },
     );
     return SqliteVisitStore(db);
+  }
+
+  static Future<void> _createSettings(Database db) => db.execute(
+      'CREATE TABLE sync_settings (id INTEGER PRIMARY KEY, demo_offline INTEGER NOT NULL)');
+
+  Future<bool> isDemoOffline() async {
+    final rows = await db.query('sync_settings', where: 'id = 1');
+    return rows.isNotEmpty && rows.single['demo_offline'] == 1;
+  }
+
+  Future<void> setDemoOffline(bool value) async {
+    await db.insert('sync_settings', {'id': 1, 'demo_offline': value ? 1 : 0},
+        conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   @override
@@ -45,16 +66,30 @@ class SqliteVisitStore implements VisitStore {
   }
 
   @override
-  Future<void> markSynced(String id) async {
-    await db.update('visits', {'synced': 1, 'retry_at': null},
-        where: 'id = ?', whereArgs: [id]);
+  Future<void> markSynced(String id, DateTime attemptedAt) async {
+    await db.update(
+        'visits',
+        {
+          'synced': 1,
+          'retry_at': null,
+          'last_attempt_at': attemptedAt.millisecondsSinceEpoch
+        },
+        where: 'id = ? AND synced = 0',
+        whereArgs: [id]);
   }
 
   @override
-  Future<void> markFailed(String id, int attempts, DateTime nextRetry) async {
-    await db.update('visits',
-        {'attempts': attempts, 'retry_at': nextRetry.millisecondsSinceEpoch},
-        where: 'id = ? AND synced = 0', whereArgs: [id]);
+  Future<void> markFailed(
+      String id, int attempts, DateTime attemptedAt, DateTime nextRetry) async {
+    await db.update(
+        'visits',
+        {
+          'attempts': attempts,
+          'retry_at': nextRetry.millisecondsSinceEpoch,
+          'last_attempt_at': attemptedAt.millisecondsSinceEpoch
+        },
+        where: 'id = ? AND synced = 0',
+        whereArgs: [id]);
   }
 }
 
@@ -78,7 +113,8 @@ class LocalStubGateway implements VisitGateway {
       ..remove('photo_path')
       ..remove('synced')
       ..remove('attempts')
-      ..remove('retry_at');
+      ..remove('retry_at')
+      ..remove('last_attempt_at');
     await db.insert(
         'stub_receipts', {'id': visit.id, 'payload': jsonEncode(payload)},
         conflictAlgorithm: ConflictAlgorithm.ignore);

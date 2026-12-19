@@ -35,6 +35,12 @@ class _ControlledStore extends SqliteVisitStore {
   }
 }
 
+class _VisitListCubit extends VisitCubit {
+  _VisitListCubit(super.store, List<Visit> visits) {
+    emit(VisitState(visits: visits, loading: false));
+  }
+}
+
 void main() {
   testWidgets(
       'validates required fields and preserves input after a save error',
@@ -69,16 +75,19 @@ void main() {
     final shop = find.widgetWithText(TextFormField, 'Shop name');
     await tester.ensureVisible(shop);
     await tester.enterText(shop, 'Demo Market');
-    final outcome = find.byType(DropdownButtonFormField<Outcome>);
+    final outcome = find.widgetWithText(ChoiceChip, 'Completed');
     await tester.ensureVisible(outcome);
     await tester.tap(outcome);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Completed').last);
     await tester.pumpAndSettle();
 
     await tapSave();
     expect(find.text('Saving…'), findsOneWidget);
-    expect(tester.widget<PopScope>(find.byType(PopScope)).canPop, isFalse);
+    expect(
+        tester
+            .widget<PopScope>(
+                find.byWidgetPredicate((widget) => widget is PopScope))
+            .canPop,
+        isFalse);
     expect(
         tester.widget<TextFormField>(find.byType(TextFormField).first).enabled,
         isFalse);
@@ -93,5 +102,81 @@ void main() {
     final shopField = find.byType(TextFormField, skipOffstage: false).first;
     expect(tester.widget<TextFormField>(shopField).controller!.text,
         'Demo Market');
+  });
+
+  testWidgets('asks before discarding a draft', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Builder(
+        builder: (context) => Scaffold(
+          body: TextButton(
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+              builder: (_) => const LogVisitPage(),
+            )),
+            child: const Text('Open form'),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('Open form'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField).first, 'Draft Shop');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
+    expect(find.text('Discard this visit?'), findsOneWidget);
+    await tester.tap(find.text('Keep editing'));
+    await tester.pumpAndSettle();
+    expect(find.text('Draft Shop'), findsOneWidget);
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Discard'));
+    await tester.pumpAndSettle();
+    expect(find.text('Open form'), findsOneWidget);
+  });
+
+  testWidgets('waiting filter includes failures and details show retry history',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final now = DateTime.now();
+    final cubit = _VisitListCubit(_ControlledStore(), [
+      Visit(
+          id: 'pending',
+          shop: 'Pending Shop',
+          outcome: Outcome.completed,
+          note: '',
+          createdAt: now),
+      Visit(
+          id: 'retry',
+          shop: 'Retry Shop',
+          outcome: Outcome.followUp,
+          note: 'Full visit note',
+          createdAt: now,
+          attempts: 1,
+          lastAttemptAt: now,
+          nextRetryAt: now.add(const Duration(seconds: 2))),
+      Visit(
+          id: 'synced',
+          shop: 'Synced Shop',
+          outcome: Outcome.completed,
+          note: '',
+          createdAt: now,
+          synced: true),
+    ]);
+    addTearDown(cubit.close);
+    await tester.pumpWidget(BlocProvider<VisitCubit>.value(
+        value: cubit, child: const FieldVisitApp()));
+
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Waiting'));
+    await tester.pumpAndSettle();
+    expect(find.text('Pending Shop'), findsOneWidget);
+    expect(find.text('Retry Shop'), findsOneWidget);
+    expect(find.text('Synced Shop'), findsNothing);
+
+    await tester.tap(find.text('Retry Shop'));
+    await tester.pumpAndSettle();
+    expect(find.text('Full visit note'), findsOneWidget);
+    expect(find.text('Failed attempts · 1'), findsOneWidget);
+    expect(find.textContaining('Last attempt ·'), findsOneWidget);
   });
 }
